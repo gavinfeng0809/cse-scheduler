@@ -73,6 +73,8 @@ export default function StatsPanel() {
       double_hours: number;
       headcount: number;
       per_capita_hours: number;
+      excluded_hours?: number;
+      all_hours?: number;
       note: string;
     };
   } | null>(null);
@@ -90,6 +92,14 @@ export default function StatsPanel() {
       const live = ps.filter((p) => p.status !== "HISTORY" && p.status !== "DRAFT");
       const fallback = live.length ? live[live.length - 1] : ps[ps.length - 1];
       setPeriodId(fallback.id);
+
+      // 【2026-12-14】年度加班默认年份 = 最新已排周期所在年（当前 2027），
+      // 不再固定为自然年，避免"2027 数据看不到"。
+      const y = Number(String((fallback as any).end_date || "").slice(0, 4));
+      if (Number.isFinite(y) && y > 2000) {
+        setYear(y);
+        void loadOvertime(y);
+      }
     }
   }
 
@@ -297,6 +307,13 @@ export default function StatsPanel() {
           width: 96,
           align: "center",
           render: (_: any, r: any) => {
+            if (r.holiday_capable === false) {
+              return (
+                <Tooltip title="该员工没有 C/Y 权限，不参与节假日平均分配">
+                  <span style={{ color: "#c9ced6" }}>—</span>
+                </Tooltip>
+              );
+            }
             const d = Number(r.delta_hours ?? 0);
             if (!d) return <span style={{ color: "#8b93a1" }}>0</span>;
             return (
@@ -415,11 +432,16 @@ export default function StatsPanel() {
             >
               <b>全年人均口径</b>（3 倍 + 2 倍合并算工时再平均分）：
               总工时 <b>{sm.total_hours}</b> h（三倍 {sm.triple_hours} + 双倍 {sm.double_hours}）
-              ÷ 在职 <b>{sm.headcount}</b> 人 =
+              ÷ <b>有 C/Y 权限的在职 {sm.headcount} 人</b> =
               <b style={{ color: "#1668dc", fontSize: 15 }}> 人均 {sm.per_capita_hours} h</b>
               <div style={{ fontSize: 12, color: "#6b7280" }}>
-                个别人指定某个节假日休息，只减少他自己的工时，<b>不影响这里的分母与人均</b>；
-                表中「与人均差」列即为每人实际工时减人均的差值。
+                分母只算<b>有节假日班次（C/Y）权限的在职人员</b>；<b>指定某个节假日休息的人仍计入分母</b>，
+                所以不会拉低他本人的平均值。表中「与人均差」= 本人节假日工时 − 人均。
+                {Number(sm.excluded_hours || 0) > 0 && (
+                  <div style={{ color: "#ad6800" }}>
+                    另有 <b>{sm.excluded_hours} h</b> 未计入平均（停用人员、或当前无 C/Y 权限者的历史节假日排班）。
+                  </div>
+                )}
               </div>
             </div>
           );

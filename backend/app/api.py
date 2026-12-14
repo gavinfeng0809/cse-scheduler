@@ -1617,23 +1617,61 @@ def holiday_overtime(year: int, db: Session = Depends(get_db)):
         )
         rows.append(a)
 
-    # 【2026-12-14 用户口径】全年节假日加班"平均分配"：
-    #   3 倍 + 2 倍合并算工时 → 总工时 ÷ 在职人数 = 人均；
-    #   有人指定某个节假日休息只减少他自己的工时，**不影响分母（在职人数）**，
-    #   因此不会拉低全年人均。
-    active_count = db.scalar(
-        select(func.count())
-        .select_from(Employee)
-        .where(Employee.team_id == team.id, Employee.active.is_(True))
-    ) or 0
+    # 【2026-12-14 用户口径（修正）】全年节假日加班"平均分配"：
+    #   3 倍 + 2 倍合并算工时 → 总工时 ÷ **有 C/Y 权限的在职人数** = 人均。
+    #   指定某个节假日休息的人**仍然计入分母**，所以不会拉低他本人的平均值。
+    holiday_shift_ids = [s.id for s in shifts.values() if s.code in ("C", "Y")]
 
-    total_hours = round(sum(r["holiday_hours"] for r in rows), 1)
-    triple_hours = round(sum(r["triple"]["hours"] for r in rows), 1)
-    double_hours = round(sum(r["double"]["hours"] for r in rows), 1)
+    capable_ids = set(
+        db.scalars(
+            select(EmployeeShiftPermission.employee_id).where(
+                EmployeeShiftPermission.shift_id.in_(holiday_shift_ids),
+                EmployeeShiftPermission.allowed.is_(True),
+            )
+        ).all()
+        if holiday_shift_ids
+        else []
+    )
+
+    active_ids = set(
+        db.scalars(
+            select(Employee.id).where(
+                Employee.team_id == team.id, Employee.active.is_(True)
+            )
+        ).all()
+    )
+
+    denom_ids = capable_ids & active_ids
+    active_count = len(denom_ids)
+
+    # 分子只算"在职且有 C/Y 权限"的人，与分母同一个人群；
+    # 停用人员当年的节假日工时单独列出（不参与平均，但报表里仍可见）。
+    all_hours = round(sum(r["holiday_hours"] for r in rows), 1)
+    total_hours = round(
+        sum(r["holiday_hours"] for r in rows if r["employee_id"] in {str(x) for x in denom_ids}),
+        1,
+    )
+    triple_hours = round(
+        sum(
+            r["triple"]["hours"]
+            for r in rows
+            if r["employee_id"] in {str(x) for x in denom_ids}
+        ),
+        1,
+    )
+    double_hours = round(total_hours - triple_hours, 1)
+    # 未计入平均的工时：停用人员的当年节假日排班，或"当前没有 C/Y 权限"的人的历史排班
+    excluded_hours = round(all_hours - total_hours, 1)
     per_capita = round(total_hours / active_count, 1) if active_count else 0.0
 
+    denom_str = {str(x) for x in denom_ids}
+
     for r in rows:
-        r["delta_hours"] = round(r["holiday_hours"] - per_capita, 1)
+        # 只有"有 C/Y 权限"的人参与平均，才谈得上差额
+        r["holiday_capable"] = r["employee_id"] in denom_str
+        r["delta_hours"] = (
+            round(r["holiday_hours"] - per_capita, 1) if r["holiday_capable"] else None
+        )
 
     return {
         "year": year,
@@ -1645,7 +1683,12 @@ def holiday_overtime(year: int, db: Session = Depends(get_db)):
             "double_hours": double_hours,
             "headcount": int(active_count),
             "per_capita_hours": per_capita,
-            "note": "人均 = 全年节假日总工时（3倍+2倍合并）÷ 在职人数；个别人指定某天休息不影响人均",
+            "excluded_hours": excluded_hours,
+            "all_hours": all_hours,
+            "note": (
+                "人均 = 全年节假日总工时（3倍+2倍合并）÷ 有 C/Y 权限的在职人数；"
+                "指定某天休息的人仍计入分母，不影响其本人的人均值"
+            ),
         },
         "holiday_days": [
             {
@@ -2387,7 +2430,14 @@ def dashboard_overview(db: Session = Depends(get_db)):
         }
 
     # ---------------- 年度节假日加班 ----------------
-    year = date.today().year
+    # 【2026-12-14】跟随"最新的已排周期"所在年份（当前规划 2027），
+    # 使规划年份的节假日加班数据在仪表盘可见；无已排周期时退回自然年。
+    live_for_year = [p for p in periods if p.status in ("SOLVED", "PUBLISHED")]
+
+    if live_for_year:
+        year = live_for_year[-1].end_date.year
+    else:
+        year = date.today().year
     ot = holiday_overtime(year, db)
     triple_w = sum(r["triple"]["weighted"] for r in ot["rows"])
     double_w = sum(r["double"]["weighted"] for r in ot["rows"])
