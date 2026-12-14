@@ -155,6 +155,16 @@ RULE_SPECS: dict[str, dict[str, Any]] = {
             "关闭后不做此限制，校验也不再检查。"
         ),
     },
+    "holiday_c_ignored_in_consecutive": {
+        "label": "节假日 C 班次不计入连续上班天数",
+        "type": "bool",
+        "default": True,
+        "help": (
+            "开启后：统计「最多连续上班天数」时，节假日白班 C 视为跨过去的一天 —— "
+            "既不 +1，也不打断已有连续。用于元旦/春节等假日值班后紧接上班的场景。"
+            "关闭则 C 与普通班次一样计入连续上班。"
+        ),
+    },
     "d_shift_no_consecutive": {
         "label": "D 班不允许连续 2 天",
         "type": "bool",

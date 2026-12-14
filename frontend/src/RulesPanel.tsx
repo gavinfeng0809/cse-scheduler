@@ -91,7 +91,11 @@ const GROUPS: { title: string; hint: string; keys: string[] }[] = [
   {
     title: "节假日与班次组合规则",
     hint: "开启后求解与校验都会按此检查；不合规的排班会报错并禁止发布。",
-    keys: ["holiday_day_shift_needs_prev_o3", "d_shift_no_consecutive"],
+    keys: [
+      "holiday_day_shift_needs_prev_o3",
+      "d_shift_no_consecutive",
+      "holiday_c_ignored_in_consecutive",
+    ],
   },
   {
     title: "统计口径",

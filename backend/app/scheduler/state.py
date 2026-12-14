@@ -190,6 +190,15 @@ def generate_boundary_states(db: Session, period: SchedulePeriod):
 
     count = 0
 
+    # 【2026-12-14】节假日 C 班次不计入连续上班（与 validator / solver 保持一致）
+    from ..rules import load_rules
+
+    try:
+        _rules = load_rules(db, period.team_id)
+        c_exempt = bool(_rules.get("holiday_c_ignored_in_consecutive"))
+    except Exception:
+        c_exempt = True
+
     for e in employees:
         work_streak = 0
         night_streak = 0
@@ -231,7 +240,9 @@ def generate_boundary_states(db: Session, period: SchedulePeriod):
                 night_streak = 0
                 continue
 
-            work_streak += 1
+            # 【2026-12-14】C 班次视为跨过去的一天：不增加连续上班天数
+            if not (c_exempt and shift.code == "C"):
+                work_streak += 1
 
             # 【F3】连班只统计 N（counts_as_night_streak）；假日夜班 Y 不计入
             if shift.counts_as_night_streak:

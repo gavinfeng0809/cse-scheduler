@@ -286,10 +286,17 @@ def validate_period(db: Session, period_id):
 
         work_streak = 0
         night_streak = 0
+        # 【2026-12-14 新规则】节假日 C 班次不计入连续上班天数（可配置）
+        c_exempt = bool(rules.get("holiday_c_ignored_in_consecutive"))
 
         for d, is_work, row in flags:
             if not is_work:
                 work_streak = 0
+                night_streak = 0
+                continue
+
+            # 【2026-12-14】C 班次视为"跨过去的一天"：不加 1，也不打断
+            if c_exempt and shifts[row.shift_id].code == "C":
                 night_streak = 0
                 continue
 
@@ -410,18 +417,29 @@ def validate_period(db: Session, period_id):
         prev_work = prev_state.get("consecutive_work_days", 0) or 0
         allow_more = max(0, settings.max_consecutive_work_days - prev_work)
 
-        if prev_work > 0 and allow_more + 1 <= len(flags):
-            head_window = flags[:allow_more + 1]
+        # 【2026-12-14】跨月检查同样豁免 C 班次：逐日累计"计入连续"的天数
+        if prev_work > 0:
+            run = 0
 
-            if all(is_work for _d, is_work, _row in head_window):
-                errors.append(
-                    {
-                        "date": str(head_window[-1][0]),
-                        "rule": "MAX_CONSECUTIVE_WORK_CROSS",
-                        "employee_id": str(e.id),
-                        "employee": e.name,
-                    }
-                )
+            for _d0, is_work0, row0 in flags:
+                if not is_work0:
+                    break
+
+                if c_exempt and row0 is not None and shifts[row0.shift_id].code == "C":
+                    continue
+
+                run += 1
+
+                if prev_work + run > settings.max_consecutive_work_days:
+                    errors.append(
+                        {
+                            "date": str(_d0),
+                            "rule": "MAX_CONSECUTIVE_WORK_CROSS",
+                            "employee_id": str(e.id),
+                            "employee": e.name,
+                        }
+                    )
+                    break
 
         # 【跨月修复】上月最后一天是 O2 / D：本月首日不得再排同一班次
         last_code_prev = prev_state.get("last_shift_code")
