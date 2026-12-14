@@ -283,6 +283,10 @@ def import_excel(db: Session, path: str, with_history: bool = True):
         for x in db.scalars(select(Shift)).all()
     }
 
+    # 【2026-12-14 修复】统计核对需要用「班次 id → 班次对象」查表；
+    # 原代码误用按 code 建键的 shift_map 去索引 UUID，触发 KeyError。
+    shift_by_id = {s.id: s for s in shift_map.values()}
+
     # 一次性加载员工与已有权限对，消除 N+1 查询，
     # 并解决 autoflush=False 时 SELECT 看不到未提交权限行导致的
     # employee_shift_permissions 主键冲突（同一员工多行/多块必触发）。
@@ -485,7 +489,10 @@ def import_excel(db: Session, path: str, with_history: bool = True):
                         actual = sum(
                             1
                             for (eid, _d), sid in history_map.items()
-                            if eid == employee.id and shift_map[sid].code == code
+                            if eid == employee.id
+                            and sid is not None
+                            and shift_by_id.get(sid) is not None
+                            and shift_by_id[sid].code == code
                         )
 
                         if actual != expected:
