@@ -1617,10 +1617,36 @@ def holiday_overtime(year: int, db: Session = Depends(get_db)):
         )
         rows.append(a)
 
+    # 【2026-12-14 用户口径】全年节假日加班"平均分配"：
+    #   3 倍 + 2 倍合并算工时 → 总工时 ÷ 在职人数 = 人均；
+    #   有人指定某个节假日休息只减少他自己的工时，**不影响分母（在职人数）**，
+    #   因此不会拉低全年人均。
+    active_count = db.scalar(
+        select(func.count())
+        .select_from(Employee)
+        .where(Employee.team_id == team.id, Employee.active.is_(True))
+    ) or 0
+
+    total_hours = round(sum(r["holiday_hours"] for r in rows), 1)
+    triple_hours = round(sum(r["triple"]["hours"] for r in rows), 1)
+    double_hours = round(sum(r["double"]["hours"] for r in rows), 1)
+    per_capita = round(total_hours / active_count, 1) if active_count else 0.0
+
+    for r in rows:
+        r["delta_hours"] = round(r["holiday_hours"] - per_capita, 1)
+
     return {
         "year": year,
         "codes": codes,
         "standard_hours": standard_hours,
+        "summary": {
+            "total_hours": total_hours,
+            "triple_hours": triple_hours,
+            "double_hours": double_hours,
+            "headcount": int(active_count),
+            "per_capita_hours": per_capita,
+            "note": "人均 = 全年节假日总工时（3倍+2倍合并）÷ 在职人数；个别人指定某天休息不影响人均",
+        },
         "holiday_days": [
             {
                 "date": str(h.holiday_date),

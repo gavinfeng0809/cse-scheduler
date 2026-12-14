@@ -64,16 +64,31 @@ export default function StatsPanel() {
   const [matrix, setMatrix] = useState<{ codes: string[]; standard_hours: number; rows: MatrixRow[] } | null>(null);
 
   const [year, setYear] = useState<number>(new Date().getFullYear());
-  const [ot, setOt] = useState<{ holiday_days: HolidayRow[]; rows: OtRow[] } | null>(null);
+  const [ot, setOt] = useState<{
+    holiday_days: HolidayRow[];
+    rows: OtRow[];
+    summary?: {
+      total_hours: number;
+      triple_hours: number;
+      double_hours: number;
+      headcount: number;
+      per_capita_hours: number;
+      note: string;
+    };
+  } | null>(null);
   const [holidays, setHolidays] = useState<HolidayRow[]>([]);
+  // 【2026-12-14】全部节假日的年份（用于年份下拉，跨年可见）
+  const [allHolidayYears, setAllHolidayYears] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
 
   async function loadPeriods() {
     const ps: Period[] = await apiCall(`${API}/periods`);
     setPeriods(ps);
     if (!periodId && ps.length) {
-      const published = ps.filter((p) => p.status === "PUBLISHED");
-      const fallback = published.length ? published[published.length - 1] : ps[ps.length - 1];
+      // 【2026-12-14】默认选中"最新的已排月份"（排除 HISTORY / DRAFT），
+      // 否则新排的 2027 周期（SOLVED）进页面看不到。
+      const live = ps.filter((p) => p.status !== "HISTORY" && p.status !== "DRAFT");
+      const fallback = live.length ? live[live.length - 1] : ps[ps.length - 1];
       setPeriodId(fallback.id);
     }
   }
@@ -104,6 +119,15 @@ export default function StatsPanel() {
 
   useEffect(() => {
     void loadPeriods();
+    // 拉全部节假日，只用于推导年份下拉
+    apiCall(`${API}/holidays`)
+      .then((rows: any[]) => {
+        const ys = Array.from(
+          new Set((rows || []).map((h: any) => Number(String(h.date).slice(0, 4))))
+        ).filter((y) => Number.isFinite(y));
+        setAllHolidayYears(ys as number[]);
+      })
+      .catch(() => {});
     void loadOvertime(new Date().getFullYear());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -113,9 +137,18 @@ export default function StatsPanel() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [periodId]);
 
+  // 【2026-12-14 修复】年份下拉原来只从"当前已加载年份的节假日"推导，
+  // 永远看不到下一年（先加载 2026 就只显示 2026）。改为：周期年份 ∪ 全部节假日年份 ∪ 当前年。
   const years = Array.from(
-    new Set<number>([new Date().getFullYear(), ...holidays.map((h) => Number(h.date.slice(0, 4)))])
-  ).sort((a, b) => b - a);
+    new Set<number>([
+      new Date().getFullYear(),
+      ...periods.map((p: any) => Number(String(p.start_date).slice(0, 4))),
+      ...periods.map((p: any) => Number(String(p.end_date).slice(0, 4))),
+      ...allHolidayYears,
+    ])
+  )
+    .filter((y) => Number.isFinite(y) && y > 2000)
+    .sort((a, b) => b - a);
 
   async function setRate(row: HolidayRow, pay_rate: number) {
     try {
@@ -254,6 +287,26 @@ export default function StatsPanel() {
           render: (_: any, r: OtRow) => (r.weighted_total ? `${r.triple_ratio}%` : "-"),
         },
         { title: "加班工时", dataIndex: "holiday_hours", key: "h_h", width: 84, align: "center" },
+        {
+          title: (
+            <Tooltip title="该员工加班工时 − 全年人均（正数=高于人均）">
+              <span>与人均差</span>
+            </Tooltip>
+          ),
+          key: "delta",
+          width: 96,
+          align: "center",
+          render: (_: any, r: any) => {
+            const d = Number(r.delta_hours ?? 0);
+            if (!d) return <span style={{ color: "#8b93a1" }}>0</span>;
+            return (
+              <span style={{ color: d > 0 ? "#cf1322" : "#389e0d", fontWeight: 600 }}>
+                {d > 0 ? "+" : ""}
+                {d}
+              </span>
+            );
+          },
+        },
       ],
     },
   ];
@@ -327,7 +380,7 @@ export default function StatsPanel() {
       </Card>
 
       <Card
-        title="每人全年节假日加班（三倍 / 双倍工资日分开）"
+        title={`每人全年节假日加班（三倍 / 双倍工资日分开）· ${year} 年`}
         extra={
           <div style={{ display: "flex", gap: 8 }}>
             <Select
@@ -345,6 +398,32 @@ export default function StatsPanel() {
           </div>
         }
       >
+        {(() => {
+          const sm: any = (ot as any)?.summary;
+          if (!sm) return null;
+          return (
+            <div
+              style={{
+                marginBottom: 10,
+                padding: "8px 12px",
+                background: "#f6f9ff",
+                border: "1px solid #d6e4ff",
+                borderRadius: 6,
+                fontSize: 13,
+                lineHeight: "22px",
+              }}
+            >
+              <b>全年人均口径</b>（3 倍 + 2 倍合并算工时再平均分）：
+              总工时 <b>{sm.total_hours}</b> h（三倍 {sm.triple_hours} + 双倍 {sm.double_hours}）
+              ÷ 在职 <b>{sm.headcount}</b> 人 =
+              <b style={{ color: "#1668dc", fontSize: 15 }}> 人均 {sm.per_capita_hours} h</b>
+              <div style={{ fontSize: 12, color: "#6b7280" }}>
+                个别人指定某个节假日休息，只减少他自己的工时，<b>不影响这里的分母与人均</b>；
+                表中「与人均差」列即为每人实际工时减人均的差值。
+              </div>
+            </div>
+          );
+        })()}
         <Table
           rowKey="employee_id"
           size="small"
