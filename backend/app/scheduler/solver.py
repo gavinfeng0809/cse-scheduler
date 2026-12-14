@@ -435,6 +435,10 @@ def solve_period(db: Session, period_id, disabled=None):
             # 覆盖需求来自规则（界面可改）；O1 是弹性补充班次，不设硬性人数
             required = dict(rules["coverage_workday"])
 
+        # 【2026-12-14 新规则】每天夜班人数上限（默认 2）：N 的覆盖人数是下限，
+        #   原来没有上限，求解器会为了凑在岗人数多排夜班（实测 3~4 人同一晚）。
+        night_max = int(rules.get("night_per_day_max") or 0)
+
         for code, count in required.items():
             shift = shift_by_code.get(code)
 
@@ -448,6 +452,14 @@ def solve_period(db: Session, period_id, disabled=None):
                     for e in employees
                 ) >= count
             )
+
+            if code == "N" and night_max > 0:
+                model.Add(
+                    sum(
+                        x[e.id, d, shift.id]
+                        for e in employees
+                    ) <= night_max
+                )
 
     # 连续工作 <= 7
     # 补全模式：窗口内全部为固定班次时跳过（历史事实优先，无法追溯修改）
@@ -814,9 +826,24 @@ def solve_period(db: Session, period_id, disabled=None):
                 model.Add(start <= 1 - prev)
                 model.Add(start >= nunion[d] - prev)
 
-                if i + 1 < len(dates):
+                # 【2026-12-14 修复】法定假日当天禁排 N，会**切断**夜班块。
+                #   若紧邻的后一天/后两天是假日，则不再强制"3 连"，
+                #   否则假日前的 1~2 天无法用 3 连块覆盖
+                #   （实测：元旦 1/1~1/3 导致 12/30、12/31 无解，
+                #    旧版靠"多排 3~4 人上 N"硬绕过去）。
+                def _is_holiday(dd):
+                    h = holidays.get(dd)
+                    return h is not None and h.day_type == "HOLIDAY"
+
+                next_day_holiday = i + 1 < len(dates) and _is_holiday(dates[i + 1])
+
+                if i + 1 < len(dates) and not next_day_holiday:
                     model.Add(nunion[dates[i + 1]] >= start)
-                if i + 2 < len(dates):
+                if (
+                    i + 2 < len(dates)
+                    and not next_day_holiday
+                    and not _is_holiday(dates[i + 2])
+                ):
                     model.Add(nunion[dates[i + 2]] >= start)
 
                 # 【禁孤立夜班（软）】内部日的夜班至少一侧相邻也是夜班

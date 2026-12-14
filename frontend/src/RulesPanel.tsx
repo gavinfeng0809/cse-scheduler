@@ -64,7 +64,12 @@ const GROUPS: { title: string; hint: string; keys: string[] }[] = [
   {
     title: "覆盖需求（人数硬指标）",
     hint: "这些是「必须满足」的人数；不满足时求解会失败并给出诊断。O1 是弹性班次，不在此列。",
-    keys: ["coverage_workday", "coverage_weekend", "coverage_holiday"],
+    keys: [
+      "coverage_workday",
+      "coverage_weekend",
+      "coverage_holiday",
+      "night_per_day_max",
+    ],
   },
   {
     title: "工作日填充（在岗人数）",

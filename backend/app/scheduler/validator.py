@@ -220,6 +220,8 @@ def validate_period(db: Session, period_id):
             # 【业务口径】只有非 O1 班次有人数硬要求；O1 是弹性补充班次
             required = dict(rules["coverage_workday"])
 
+        night_max = int(rules.get("night_per_day_max") or 0)
+
         for code, minimum in required.items():
             actual = sum(
                 1
@@ -235,6 +237,17 @@ def validate_period(db: Session, period_id):
                         "date": str(d),
                         "rule": f"{code}_COVERAGE",
                         "required": minimum,
+                        "actual": actual,
+                    }
+                )
+
+            # 【2026-12-14】夜班人数上限（默认 2）
+            if code == "N" and night_max > 0 and actual > night_max:
+                errors.append(
+                    {
+                        "date": str(d),
+                        "rule": "N_COVERAGE_MAX",
+                        "limit": night_max,
                         "actual": actual,
                     }
                 )
