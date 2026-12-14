@@ -107,6 +107,29 @@ class EmployeeLeave(Base):
     reason: Mapped[str | None] = mapped_column(Text)
 
 
+class NightPair(Base):
+    """夜班固定搭档：A 与 B 必须同一天上 N、同一天休息（一起上夜班）。
+
+    由求解器作为硬约束使用（x[A,d,N] == x[B,d,N]），校验器用 NIGHT_PAIR_SPLIT 兜底。
+    """
+
+    __tablename__ = "night_pairs"
+    __table_args__ = (
+        UniqueConstraint("team_id", "employee_a_id", "employee_b_id", name="uq_night_pair"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    team_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("teams.id"))
+    employee_a_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("employees.id", ondelete="CASCADE")
+    )
+    employee_b_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("employees.id", ondelete="CASCADE")
+    )
+    note: Mapped[str | None] = mapped_column(Text)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
 class Holiday(Base):
     __tablename__ = "holidays"
 

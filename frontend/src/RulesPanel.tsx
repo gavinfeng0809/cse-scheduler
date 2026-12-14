@@ -14,8 +14,10 @@ import {
   Button,
   Card,
   Divider,
+  Input,
   InputNumber,
   Popconfirm,
+  Select,
   Space,
   Switch,
   Table,
@@ -23,7 +25,15 @@ import {
   Tooltip,
   message,
 } from "antd";
-import { ReloadOutlined, SaveOutlined, UndoOutlined, MoonOutlined } from "@ant-design/icons";
+import {
+  DeleteOutlined,
+  MoonOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  SaveOutlined,
+  TeamOutlined,
+  UndoOutlined,
+} from "@ant-design/icons";
 import { apiCall } from "./api";
 import LeavePanel from "./LeavePanel";
 
@@ -119,6 +129,11 @@ export default function RulesPanel() {
   const [employees, setEmployees] = useState<EmployeeRow[]>([]);
   const [npDraft, setNpDraft] = useState<Record<string, { max: number; rest: number }>>({});
   const [selected, setSelected] = useState<string[]>([]);
+  // 【2026-12-14】夜班固定搭档
+  const [pairs, setPairs] = useState<any[]>([]);
+  const [pairA, setPairA] = useState<string | undefined>(undefined);
+  const [pairB, setPairB] = useState<string | undefined>(undefined);
+  const [pairNote, setPairNote] = useState("");
   const [bulkMax, setBulkMax] = useState(4);
   const [bulkRest, setBulkRest] = useState(3);
   const [loading, setLoading] = useState(false);
@@ -147,6 +162,7 @@ export default function RulesPanel() {
         };
       });
       setNpDraft(nd);
+      await loadPairs();
     } catch (err: any) {
       message.error(err.message || "加载规则失败");
     } finally {
@@ -311,6 +327,50 @@ export default function RulesPanel() {
       return `当前在职 ${headcount} 人 → 填充目标 = ${headcount} − ${slackHead} = ${fillTarget} 人/天（软目标，填不满不报错）`;
     }
     return `当前在职 ${headcount} 人 → 硬地板 = min(${fillTarget}−1, ${headcount}−${slackFloor}) = ${hardFloor} 人/天（硬约束，达不到会无解）`;
+  }
+
+  // ---------------- 夜班固定搭档 ----------------
+  async function loadPairs() {
+    try {
+      setPairs(await apiCall(`${API}/night-pairs`));
+    } catch {
+      /* 列表加载失败不阻塞规则页 */
+    }
+  }
+
+  async function addPair() {
+    if (!pairA || !pairB) {
+      message.warning("请选择两名员工");
+      return;
+    }
+    if (pairA === pairB) {
+      message.warning("两名员工不能是同一人");
+      return;
+    }
+    try {
+      const r = await apiCall(
+        `${API}/night-pairs?employee_a_id=${pairA}&employee_b_id=${pairB}` +
+          (pairNote ? `&note=${encodeURIComponent(pairNote)}` : ""),
+        { method: "POST" }
+      );
+      message.success(`已设置夜班搭档：${r.employee_a} & ${r.employee_b}（重排后生效）`);
+      setPairA(undefined);
+      setPairB(undefined);
+      setPairNote("");
+      await loadPairs();
+    } catch (e: any) {
+      message.error(e.message || "设置失败");
+    }
+  }
+
+  async function removePair(id: string) {
+    try {
+      await apiCall(`${API}/night-pairs/${id}`, { method: "DELETE" });
+      message.success("已删除搭档");
+      await loadPairs();
+    } catch (e: any) {
+      message.error(e.message || "删除失败");
+    }
   }
 
   const nightEmployees = employees.filter((e) => e.has_night_permission);
@@ -518,6 +578,87 @@ export default function RulesPanel() {
             selectedRowKeys: selected,
             onChange: (keys) => setSelected(keys as string[]),
           }}
+        />
+      </Card>
+
+      <Card
+        title={
+          <span>
+            <TeamOutlined /> 夜班固定搭档（两人一起上 N）
+          </span>
+        }
+        style={{ marginTop: 16 }}
+        loading={loading}
+        extra={
+          <Space>
+            <Select
+              size="small"
+              style={{ width: 140 }}
+              placeholder="员工 A"
+              value={pairA}
+              onChange={setPairA}
+              options={nightEmployees.map((e: any) => ({ value: e.id, label: e.name }))}
+            />
+            <span style={{ color: "#888" }}>+</span>
+            <Select
+              size="small"
+              style={{ width: 140 }}
+              placeholder="员工 B"
+              value={pairB}
+              onChange={setPairB}
+              options={nightEmployees.map((e: any) => ({ value: e.id, label: e.name }))}
+            />
+            <Input
+              size="small"
+              style={{ width: 150 }}
+              placeholder="备注（可选）"
+              value={pairNote}
+              onChange={(e) => setPairNote(e.target.value)}
+            />
+            <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => void addPair()}>
+              添加搭档
+            </Button>
+          </Space>
+        }
+      >
+        <Alert
+          type="info"
+          showIcon={false}
+          style={{ marginBottom: 8 }}
+          message="搭档后两人同进同退：同一天都上 N、同一天都不上 N。若一人请假或被固定为其他班次，另一人当天也不会排 N。"
+          description="注意：搭档会降低夜班排班灵活度，夜班人数偏紧时可能导致无解；设置后需重新排班才生效。"
+        />
+        <Table
+          rowKey="id"
+          size="small"
+          dataSource={pairs}
+          pagination={false}
+          locale={{ emptyText: "暂无固定搭档（夜班按人数自动轮换）" }}
+          columns={[
+            {
+              title: "搭档",
+              key: "pair",
+              render: (_: any, r: any) => (
+                <Space>
+                  <Tag color="magenta">{r.employee_a}</Tag>
+                  <span style={{ color: "#888" }}>+</span>
+                  <Tag color="magenta">{r.employee_b}</Tag>
+                  {!r.active && <Tag>已停用</Tag>}
+                </Space>
+              ),
+            },
+            { title: "备注", dataIndex: "note", render: (v: string) => v || <span style={{ color: "#bbb" }}>-</span> },
+            {
+              title: "操作",
+              key: "action",
+              width: 100,
+              render: (_: any, r: any) => (
+                <Popconfirm title={`删除搭档 ${r.employee_a} & ${r.employee_b}？`} onConfirm={() => void removePair(r.id)}>
+                  <Button size="small" danger icon={<DeleteOutlined />} />
+                </Popconfirm>
+              ),
+            },
+          ]}
         />
       </Card>
 

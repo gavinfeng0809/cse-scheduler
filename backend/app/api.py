@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from .database import get_db
@@ -19,6 +19,7 @@ from .models import (
     ScheduleAssignment,
     EmployeeShiftPermission,
     EmployeeLeave,
+    NightPair,
     AuditLog,
     ScheduleRevision,
 )
@@ -2587,4 +2588,174 @@ def delete_leave(leave_id: str, db: Session = Depends(get_db)):
     db.delete(row)
     db.add(AuditLog(action="DELETE_LEAVE", entity_type="EmployeeLeave", after_data=info))
     db.commit()
+    return {"status": "ok"}
+
+
+# ============================================================================
+# 【2026-12-14 新增】夜班固定搭档：A 与 B 一起上 N（同进同退）
+#   求解器按等式约束 x[A,d,N] == x[B,d,N]；校验器用 NIGHT_PAIR_SPLIT 兜底。
+# ============================================================================
+
+
+def _n_shift_id(db: Session):
+    row = db.scalar(select(Shift).where(Shift.code == "N"))
+    return row.id if row else None
+
+
+def _has_n_permission(db: Session, employee_id) -> bool:
+    nid = _n_shift_id(db)
+
+    if not nid:
+        return False
+
+    return (
+        db.scalar(
+            select(EmployeeShiftPermission).where(
+                EmployeeShiftPermission.employee_id == employee_id,
+                EmployeeShiftPermission.shift_id == nid,
+                EmployeeShiftPermission.allowed.is_(True),
+            )
+        )
+        is not None
+    )
+
+
+@router.get("/night-pairs")
+def list_night_pairs(db: Session = Depends(get_db)):
+    """夜班固定搭档列表。"""
+    team = _cse_team(db)
+
+    rows = db.scalars(
+        select(NightPair)
+        .where(NightPair.team_id == team.id)
+        .order_by(NightPair.active.desc(), NightPair.id)
+    ).all()
+
+    emps = {e.id: e for e in db.scalars(select(Employee)).all()}
+    out = []
+
+    for p in rows:
+        ea = emps.get(p.employee_a_id)
+        eb = emps.get(p.employee_b_id)
+        out.append(
+            {
+                "id": str(p.id),
+                "employee_a_id": str(p.employee_a_id),
+                "employee_b_id": str(p.employee_b_id),
+                "employee_a": ea.name if ea else "(已删除)",
+                "employee_b": eb.name if eb else "(已删除)",
+                "note": p.note or "",
+                "active": bool(p.active),
+            }
+        )
+
+    return out
+
+
+@router.post("/night-pairs")
+def create_night_pair(
+    employee_a_id: str,
+    employee_b_id: str,
+    note: str | None = None,
+    db: Session = Depends(get_db),
+):
+    """新增夜班搭档（两人必须有 N 权限，且不在其他搭档中）。"""
+    if employee_a_id == employee_b_id:
+        raise HTTPException(400, "两名员工不能是同一人")
+
+    try:
+        aid = uuid.UUID(employee_a_id)
+        bid = uuid.UUID(employee_b_id)
+    except ValueError:
+        raise HTTPException(400, "员工 id 非法")
+
+    team = _cse_team(db)
+    ea = db.get(Employee, aid)
+    eb = db.get(Employee, bid)
+
+    for e in (ea, eb):
+        if not e or e.team_id != team.id:
+            raise HTTPException(404, "员工不存在")
+        if not e.active:
+            raise HTTPException(400, f"{e.name} 已停用，不能设为夜班搭档")
+        if not _has_n_permission(db, e.id):
+            raise HTTPException(400, f"{e.name} 没有夜班(N)权限，不能设为夜班搭档")
+
+    # 一人只能属于一个搭档，避免出现"三人互锁"的隐式约束
+    for e in (ea, eb):
+        exist = db.scalar(
+            select(NightPair).where(
+                NightPair.team_id == team.id,
+                NightPair.active.is_(True),
+                or_(
+                    NightPair.employee_a_id == e.id,
+                    NightPair.employee_b_id == e.id,
+                ),
+            )
+        )
+        if exist:
+            other_id = (
+                exist.employee_b_id if exist.employee_a_id == e.id else exist.employee_a_id
+            )
+            other = db.get(Employee, other_id)
+            raise HTTPException(
+                400,
+                f"{e.name} 已在搭档中（与 {other.name if other else '?'} 配对），请先删除原搭档",
+            )
+
+    row = NightPair(
+        team_id=team.id,
+        employee_a_id=ea.id,
+        employee_b_id=eb.id,
+        note=(note or None),
+        active=True,
+    )
+    db.add(row)
+    db.add(
+        AuditLog(
+            action="CREATE_NIGHT_PAIR",
+            entity_type="NightPair",
+            after_data={"a": ea.name, "b": eb.name, "note": note or ""},
+        )
+    )
+    db.commit()
+    db.refresh(row)
+
+    return {
+        "id": str(row.id),
+        "employee_a": ea.name,
+        "employee_b": eb.name,
+        "note": row.note or "",
+        "active": True,
+    }
+
+
+@router.delete("/night-pairs/{pair_id}")
+def delete_night_pair(pair_id: str, db: Session = Depends(get_db)):
+    try:
+        pid = uuid.UUID(pair_id)
+    except ValueError:
+        raise HTTPException(400, "id 非法")
+
+    row = db.get(NightPair, pid)
+
+    if not row:
+        raise HTTPException(404, "搭档不存在")
+
+    names = {row.employee_a_id, row.employee_b_id}
+    emps = {e.id: e.name for e in db.scalars(select(Employee).where(Employee.id.in_(names))).all()}
+
+    db.add(
+        AuditLog(
+            action="DELETE_NIGHT_PAIR",
+            entity_type="NightPair",
+            after_data={
+                "a": emps.get(row.employee_a_id, "?"),
+                "b": emps.get(row.employee_b_id, "?"),
+            },
+        )
+    )
+    db.delete(row)
+    db.commit()
+
     return {"status": "ok"}

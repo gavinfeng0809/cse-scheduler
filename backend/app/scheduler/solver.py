@@ -15,6 +15,7 @@ from ..models import (
     Shift,
     EmployeeShiftPermission,
     EmployeeLeave,
+    NightPair,
     Holiday,
     ScheduleAssignment,
     SchedulePeriod,
@@ -549,6 +550,43 @@ def solve_period(db: Session, period_id, disabled=None):
                     for s in cap_allowed
                 ) <= month_cap
             )
+
+    # 【2026-12-14 新规则】夜班固定搭档：A 与 B 必须同进同退
+    #   —— 同一天都上 N，或同一天都不上 N（视为一个夜班小组）。
+    #   只对"两人都在职且都有 N 权限"的搭档生效；若其中一人请假/被固定为其他班次，
+    #   另一人当天也不能上 N（这正是"一起上夜班"的语义）。
+    n_pair_shift = shift_by_code.get("N")
+
+    if n_pair_shift is not None:
+        night_pairs = db.scalars(
+            select(NightPair).where(
+                NightPair.team_id == period.team_id,
+                NightPair.active.is_(True),
+            )
+        ).all()
+
+        if night_pairs:
+            emp_by_id = {e.id: e for e in employees}
+
+            for pair in night_pairs:
+                pa = emp_by_id.get(pair.employee_a_id)
+                pb = emp_by_id.get(pair.employee_b_id)
+
+                if not pa or not pb:
+                    continue  # 有人不在职，该搭档本次不生效
+
+                if (
+                    n_pair_shift.id not in permissions[pa.id]
+                    or n_pair_shift.id not in permissions[pb.id]
+                ):
+                    continue  # 缺 N 权限无法配对（校验器会提示）
+
+                for pd in dates:
+                    if (pa.id, pd) in fixed_map and (pb.id, pd) in fixed_map:
+                        continue
+                    model.Add(
+                        x[pa.id, pd, n_pair_shift.id] == x[pb.id, pd, n_pair_shift.id]
+                    )
 
     # 【修复 2026-09-21】夜班块（>=3 连）结束后必须连休 rest 天。
     # 原实现以"连续 N 达到个人上限"为触发条件：上限为 4 的人做完 3 连块后

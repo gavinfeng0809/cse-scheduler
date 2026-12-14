@@ -15,6 +15,7 @@ from ..models import (
     SchedulePeriod,
     EmployeeShiftPermission,
     EmployeeLeave,
+    NightPair,
     Holiday,
 )
 
@@ -632,6 +633,46 @@ def validate_period(db: Session, period_id):
                 ),
             }
         )
+
+    # 【2026-12-14 新规则】夜班固定搭档：A/B 必须同进同退
+    n_pair_shift = next((s for s in shifts.values() if s.code == "N"), None)
+
+    if n_pair_shift is not None:
+        night_pairs = db.scalars(
+            select(NightPair).where(
+                NightPair.team_id == period.team_id,
+                NightPair.active.is_(True),
+            )
+        ).all()
+
+        emp_by_id = {e.id: e for e in employees}
+
+        for pair in night_pairs:
+            pa = emp_by_id.get(pair.employee_a_id)
+            pb = emp_by_id.get(pair.employee_b_id)
+
+            if not pa or not pb:
+                continue
+
+            for pd in daterange(period.start_date, period.end_date):
+                ra = by_employee[pa.id].get(pd)
+                rb = by_employee[pb.id].get(pd)
+
+                na = bool(ra and ra.status == "WORK" and ra.shift_id == n_pair_shift.id)
+                nb = bool(rb and rb.status == "WORK" and rb.shift_id == n_pair_shift.id)
+
+                if na != nb:
+                    errors.append(
+                        {
+                            "date": str(pd),
+                            "rule": "NIGHT_PAIR_SPLIT",
+                            "employee": f"{pa.name} & {pb.name}",
+                            "detail": (
+                                f"{pa.name}={'N' if na else '非N'} / "
+                                f"{pb.name}={'N' if nb else '非N'}"
+                            ),
+                        }
+                    )
 
     return {
         "status": "PASS" if not errors else "FAIL",
