@@ -363,6 +363,16 @@ export default function RulesPanel() {
     }
   }
 
+  async function togglePair(id: string, active: boolean) {
+    try {
+      await apiCall(`${API}/night-pairs/${id}?active=${active}`, { method: "PUT" });
+      message.success(active ? "已启用（重排后生效）" : "已停用（不参与排班）");
+      await loadPairs();
+    } catch (e: any) {
+      message.error(e.message || "操作失败");
+    }
+  }
+
   async function removePair(id: string) {
     try {
       await apiCall(`${API}/night-pairs/${id}`, { method: "DELETE" });
@@ -625,7 +635,7 @@ export default function RulesPanel() {
           type="info"
           showIcon={false}
           style={{ marginBottom: 8 }}
-          message="搭档后两人同进同退：同一天都上 N、同一天都不上 N。若一人请假或被固定为其他班次，另一人当天也不会排 N。"
+          message="搭档后两人同进同退：同一天都上 N、同一天都不上 N。若一人请假或被固定为其他班次，另一人当天也不会排 N。只想暂停使用时用「停用」，不必删除。"
           description="注意：搭档会降低夜班排班灵活度，夜班人数偏紧时可能导致无解；设置后需重新排班才生效。"
         />
         <Table
@@ -649,11 +659,32 @@ export default function RulesPanel() {
             },
             { title: "备注", dataIndex: "note", render: (v: string) => v || <span style={{ color: "#bbb" }}>-</span> },
             {
+              title: "状态",
+              key: "active",
+              width: 110,
+              render: (_: any, r: any) => (
+                <Space size={4}>
+                  <Switch
+                    size="small"
+                    checked={r.active}
+                    onChange={(v) => void togglePair(r.id, v)}
+                  />
+                  <span style={{ fontSize: 12, color: r.active ? "#389e0d" : "#8b93a1" }}>
+                    {r.active ? "启用中" : "已停用"}
+                  </span>
+                </Space>
+              ),
+            },
+            {
               title: "操作",
               key: "action",
-              width: 100,
+              width: 90,
               render: (_: any, r: any) => (
-                <Popconfirm title={`删除搭档 ${r.employee_a} & ${r.employee_b}？`} onConfirm={() => void removePair(r.id)}>
+                <Popconfirm
+                  title={`删除搭档 ${r.employee_a} & ${r.employee_b}？`}
+                  description="如果只是想暂停使用，请用左侧开关「停用」，数据会保留。"
+                  onConfirm={() => void removePair(r.id)}
+                >
                   <Button size="small" danger icon={<DeleteOutlined />} />
                 </Popconfirm>
               ),

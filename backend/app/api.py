@@ -2755,6 +2755,58 @@ def create_night_pair(
     }
 
 
+@router.put("/night-pairs/{pair_id}")
+def update_night_pair(
+    pair_id: str,
+    active: bool | None = None,
+    note: str | None = None,
+    db: Session = Depends(get_db),
+):
+    """启用 / 停用夜班搭档（停用后不参与排班，也不会产生 NIGHT_PAIR_SPLIT 校验错误）。"""
+    try:
+        pid = uuid.UUID(pair_id)
+    except ValueError:
+        raise HTTPException(400, "id 非法")
+
+    row = db.get(NightPair, pid)
+
+    if not row:
+        raise HTTPException(404, "搭档不存在")
+
+    before = {"active": bool(row.active), "note": row.note or ""}
+
+    if active is not None:
+        row.active = active
+
+    if note is not None:
+        row.note = note or None
+
+    names = {row.employee_a_id, row.employee_b_id}
+    emps = {
+        e.id: e.name
+        for e in db.scalars(select(Employee).where(Employee.id.in_(names))).all()
+    }
+
+    db.add(
+        AuditLog(
+            action="UPDATE_NIGHT_PAIR",
+            entity_type="NightPair",
+            entity_id=row.id,
+            before_data=before,
+            after_data={"active": bool(row.active), "note": row.note or ""},
+        )
+    )
+    db.commit()
+
+    return {
+        "id": str(row.id),
+        "employee_a": emps.get(row.employee_a_id, "?"),
+        "employee_b": emps.get(row.employee_b_id, "?"),
+        "note": row.note or "",
+        "active": bool(row.active),
+    }
+
+
 @router.delete("/night-pairs/{pair_id}")
 def delete_night_pair(pair_id: str, db: Session = Depends(get_db)):
     try:
