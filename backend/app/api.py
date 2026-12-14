@@ -28,6 +28,7 @@ from .rules import load_rules, save_rules, reset_rule, rule_specs_meta
 from .importer import import_excel
 from .exporter import export_period
 from .scheduler.solver import solve_period
+from .scheduler.state import generate_boundary_states
 from .scheduler.validator import validate_period
 from .auth import get_current_user
 
@@ -1128,6 +1129,24 @@ class NightPolicyIn(BaseModel):
     night_rest_days: int
 
 
+def _refresh_boundary_states(db: Session) -> int:
+    """【2026-12-14】夜班策略变更后重算所有周期的期末快照。
+
+    跨月连续性（`NIGHT_REST_CARRIED` / `SAME_SHIFT_CHAIN_CROSS` 等）依赖
+    `schedule_boundary_states` 里存下来的快照。如果只改策略不重算快照，
+    校验仍会按旧策略报错——实测踩过（休 4 天改 3 天后仍报"该休息"）。
+    """
+    total = 0
+
+    for period in db.scalars(
+        select(SchedulePeriod).order_by(SchedulePeriod.start_date)
+    ).all():
+        total += generate_boundary_states(db, period)
+
+    db.commit()
+    return total
+
+
 @router.put("/employees/{employee_id}/night-policy")
 def set_night_policy(
     employee_id: str,
@@ -1181,6 +1200,9 @@ def set_night_policy(
         )
     )
     db.commit()
+
+    # 策略变了 → 期末快照要跟着重算，否则跨月校验仍按旧策略判
+    _refresh_boundary_states(db)
 
     return {
         "id": str(emp.id),
@@ -1298,6 +1320,9 @@ def set_night_policy_bulk(body: NightPolicyBulkIn, db: Session = Depends(get_db)
         )
     )
     db.commit()
+
+    # 策略变了 → 期末快照要跟着重算
+    _refresh_boundary_states(db)
 
     return {
         "updated": len(updated),
