@@ -396,7 +396,13 @@ function App() {
     setBusy(true);
     try {
       const r = await apiCall(`${API}/periods/${currentPeriodId}/solve`, { method: "POST" });
-      message.success(`求解完成：${r.status}（${Number(r.wall_time).toFixed(1)}s）`);
+      // 【2026-12-15】INFEASIBLE 等失败响应不带 wall_time → Number(undefined) 会显示 NaN
+      const wt = Number(r.wall_time);
+      message.success(
+        Number.isFinite(wt)
+          ? `求解完成：${r.status}（${wt.toFixed(1)}s）`
+          : `求解完成：${r.status}`
+      );
       await loadPeriods();
       loadGrid(currentPeriodId);
     } catch (e: any) {
