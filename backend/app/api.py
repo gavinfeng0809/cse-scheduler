@@ -1033,6 +1033,16 @@ def set_cell(
     if row and row.locked:
         raise HTTPException(400, "该格已锁定，请先解锁")
 
+    # 【2026-12-15 修复】改前先算一次，用于识别"本次改动新增的违规"。
+    #   原实现只检查"该员工自己的错误"（emp_errors），而 O3_COVERAGE / N_COVERAGE
+    #   这类**按天计数的覆盖错误没有 employee_id**，会被过滤掉 ——
+    #   于是把某天 O3 从 3 人改成 2 人也不会被拦截（实测 2027-01-11）。
+    before_result = validate_period(db, pid)
+    before_keys = {
+        (e.get("date"), e.get("rule"), e.get("employee_id"))
+        for e in before_result["errors"]
+    }
+
     new_shift = None
     new_status = "OFF"
 
@@ -1060,16 +1070,18 @@ def set_cell(
 
     db.flush()
 
-    # 复用 Validator 全部规则，只看该员工的错误
+    # 复用 Validator 全部规则：既要查该员工的错误，也要查"按天计数的覆盖类错误"
+    # （后者没有 employee_id）。用"改前 vs 改后"的差集，只拦本次改动新增的违规，
+    # 避免历史上已存在的其它问题导致任何编辑都保存不了。
     result = validate_period(db, pid)
-    emp_errors = [
+    new_errors = [
         e for e in result["errors"]
-        if e.get("employee_id") == str(emp.id)
+        if (e.get("date"), e.get("rule"), e.get("employee_id")) not in before_keys
     ]
 
-    if emp_errors:
+    if new_errors:
         db.rollback()
-        raise HTTPException(400, {"message": "修改违反排班规则，已回滚", "errors": emp_errors})
+        raise HTTPException(400, {"message": "修改违反排班规则，已回滚", "errors": new_errors})
 
     db.commit()
 
